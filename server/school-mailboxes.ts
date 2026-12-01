@@ -210,6 +210,13 @@ export function setupSchoolEndpoints(app:Express,allowedHost:(host:string)=>bool
  app.get('/api/integrations/schools/sync',async(req,res)=>{
   if(!allowedHost(req.get('host')?.toLowerCase()||'')||req.get('origin'))return deny();
   const secret=process.env.CRON_SECRET;if(!secret||req.get('authorization')!=='Bearer '+secret)throw new HttpError(401,'Neispravan servisni zahtjev.');
+  if(req.query.inspectFormaPoint==='1'){
+   const {rows}=await db.query(`select u.id,u.name,u.email,u.source_email,u.source_user_id,u.active,
+    m.id as box,m.storage_kind,w.status as welcome_status,w.created_at,w.attempted_at,w.sent_at
+    from users u left join mailboxes m on m.address=u.email and m.org=u.org
+    left join formapoint_welcomes w on w.uid=u.id where u.auth_kind='formapoint' order by u.id`);
+   res.set('Cache-Control','no-store');return res.json({users:rows});
+  }
   if(req.query.inspectNames==='1'){
    const {rows}=await db.query(`select u.id,u.name,u.email,u.auth_kind,u.active,s.subject,
     m.id as box,m.address as mailbox_address,m.label as mailbox_label,m.storage_kind
