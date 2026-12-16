@@ -31,13 +31,14 @@ before(async()=>{
   const {staffSecret}=await import('../../server/identity.ts');
   org=(await db.query("insert into organizations(name) values('Passwords') returning id")).rows[0].id;
   const secondOrg=(await db.query("insert into organizations(name) values('Other') returning id")).rows[0].id;
-  await db.query("insert into domains(name,org) values('formapoint.test',$1),('skolehr.test',$1),('other.test',$2)",[org,secondOrg]);
+  await db.query("insert into domains(name,org) values('formapoint.test',$1),('skolehr.test',$1),('mojfilm.test',$1),('other.test',$2)",[org,secondOrg]);
   const rootHash=await hashPassword(initial);
   await db.query("insert into users(org,email,name,password,role) values($1,'root@formapoint.test','Root',$2,'root')",[org,rootHash]);
   staff=(await db.query("insert into users(org,email,name,password,auth_kind) values($1,'legacy@skolehr.test','Legacy',$2,'staff') returning *",[org,await hashPassword(staffSecret('12345678'))])).rows[0];
   const migration=await readFile(new URL('../../migrations/002-mail-passwords.sql',import.meta.url),'utf8');
   await db.query(migration);await db.query(migration);
   await db.query(await readFile(new URL('../../migrations/006-school-mailboxes.sql',import.meta.url),'utf8'));
+  await db.query(await readFile(new URL('../../migrations/007-mojfilm-account-kind.sql',import.meta.url),'utf8'));
   assert.equal((await db.query('select password_scheme from users where id=$1',[staff.id])).rows[0].password_scheme,'staff_pin');
   sourceServer=createServer(async(req,res)=>{
     sourceCalls++;let body='';for await(const c of req)body+=c;const input=JSON.parse(body);
@@ -71,10 +72,10 @@ before(async()=>{
 });
 after(async()=>{server?.close();sourceServer?.close();await db?.end();});
 
-test('Admin assigns ordinary staff/FormaPoint passwords; generator creates eight mixed-case/digit characters',async()=>{
+test('Admin assigns ordinary staff/FormaPoint/MojFilm passwords; generator creates eight mixed-case/digit characters',async()=>{
   const generated=(await request('/admin/passwords/generate',{method:'POST'})).body.password;
   assert.match(generated,/^[a-zA-Z0-9]{8}$/);
-  for(const [address,kind]of [['assigned@skolehr.test','staff'],['assigned@formapoint.test','formapoint']]){
+  for(const [address,kind]of [['assigned@skolehr.test','staff'],['assigned@formapoint.test','formapoint'],['assigned@mojfilm.test','mojfilm']]){
     const u=await saveUser(address,kind,initial);
     const first=(await login(address,initial)).cookie;assert.ok(first);
     const {rows:[stored]}=await db.query('select password,password_scheme from users where id=$1',[u.id]);
@@ -141,4 +142,30 @@ test('Bulk generation excludes linked FormaPoint accounts and preserves their so
   const result=(await request('/admin/users/initial-passwords',{body:{org}})).body.generated;
   assert.equal(result.some(x=>x.email===linked.email||x.email===user.email),false);
   assert.equal((await db.query('select password from users where id=$1',[user.id])).rows[0].password,null);
+});
+
+
+test('MojFilm category uses a local Webmail password with reset, session revocation and repeatable migrations',async()=>{
+  const before=sourceCalls;
+  const user=await saveUser('viewer@mojfilm.test','mojfilm','Abcd1234');
+  const session=(await login(user.email,'Abcd1234')).cookie;
+  await request('/account/password',{session,body:{currentPassword:'wrong',newPassword:'Zyxw9876'},status:401});
+  await request('/account/password',{session,body:{currentPassword:'Abcd1234',newPassword:'abcdefgh'},status:400});
+  await request('/account/password',{session,body:{currentPassword:'Abcd1234',newPassword:'Zyxw9876'}});
+  await request('/me',{session,status:401});
+  await login(user.email,'Abcd1234',401);
+  assert.ok((await login(user.email,'Zyxw9876')).cookie);
+  const reset=(await request('/admin/users/'+user.id+'/password',{method:'POST'})).body.password;
+  assert.ok((await login(user.email,reset)).cookie);
+  assert.equal(sourceCalls,before,'MojFilm never authenticates against a different application');
+  await request('/admin/users',{body:{org,email:'missing@mojfilm.test',name:'Missing',school:null,role:'user',active:true,recovery:null,auth_kind:'mojfilm'},status:400});
+  await request('/admin/users',{body:{org,email:'external@mojfilm.test',name:'External',school:null,role:'user',active:true,recovery:null,auth_kind:'mojfilm',password:'Abcd1234',source_user_id:'unsupported'},status:400});
+  await request('/admin/users/'+user.id+'/password',{session:otherAdmin,method:'POST',status:403});
+  await db.query(await readFile(new URL('../../server/schema.sql',import.meta.url),'utf8'));
+  for(const name of ['002-mail-passwords.sql','006-school-mailboxes.sql','007-mojfilm-account-kind.sql','007-mojfilm-account-kind.sql']){
+    await db.query(await readFile(new URL('../../migrations/'+name,import.meta.url),'utf8'));
+  }
+  assert.ok((await login(user.email,reset)).cookie);
+  await assert.rejects(db.query('update users set password=null where id=$1',[user.id]),{code:'23514'});
+  await assert.rejects(db.query("update users set source_project='foreign',source_user_id='foreign' where id=$1",[user.id]),{code:'23514'});
 });
