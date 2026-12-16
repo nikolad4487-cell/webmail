@@ -18,7 +18,7 @@ create table if not exists audits(id serial primary key, uid int references user
 
 alter table users alter column password drop not null;
 alter table users add column if not exists auth_kind text not null default 'local'
-  check (auth_kind in ('local','staff','ednevnik','formapoint'));
+  check (auth_kind in ('local','staff','ednevnik','formapoint','mojfilm'));
 alter table users add column if not exists source_project text;
 alter table users add column if not exists source_user_id text;
 create unique index if not exists users_source_identity on users(source_project,source_user_id);
@@ -26,6 +26,7 @@ do $$ begin
   if not exists (select 1 from pg_constraint where conrelid='users'::regclass and conname='users_auth_identity') then
     alter table users add constraint users_auth_identity check (
       (auth_kind in ('local','staff') and source_project is null and source_user_id is null)
+      or (auth_kind='mojfilm' and source_project is null and source_user_id is null and password is not null)
       or (auth_kind in ('ednevnik','formapoint') and source_project is not null and source_user_id is not null and password is null)
     );
   end if;

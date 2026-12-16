@@ -2,7 +2,7 @@ import {createHmac,randomInt} from 'node:crypto';
 import {z} from 'zod';
 import {demo,HttpError} from './mail.js';
 
-export const authKind=z.enum(['local','staff','ednevnik','formapoint']);
+export const authKind=z.enum(['local','staff','ednevnik','formapoint','mojfilm']);
 export type ExternalKind='ednevnik'|'formapoint';
 export const externalKind=(kind:string):kind is ExternalKind=>kind==='ednevnik'||kind==='formapoint';
 export const isLinkedFormaPoint=(account:{auth_kind:string;source_project?:string|null;source_user_id?:string|null;source_email?:string|null})=>

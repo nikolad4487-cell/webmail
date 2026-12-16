@@ -133,7 +133,7 @@ async function signIn(req:Request,res:Response,adminLogin=false){
     verifiedId=linked.id;
   }else{
     const allowed=linked && linked.auth_kind===kind && (
-      kind==='staff' || (!adminLogin&&kind==='formapoint') || (adminLogin && linked.role==='root' && linked.email===loginName) ||
+      kind==='staff' || (!adminLogin&&['formapoint','mojfilm'].includes(kind)) || (adminLogin && linked.role==='root' && linked.email===loginName) ||
       (demo && linked.email.endsWith('.test') && ((adminLogin && !adminOrigin) || (!adminLogin && linked.role!=='root'))));
     const matches=allowed&&linked.password ? await matchesPassword(linked,password) : await verifyPassword(password,await fallback);
     if(!matches || !allowed || !linked.password) throw invalidLogin();
@@ -210,7 +210,7 @@ api.post('/account/password',async(req,res)=>{
   await limit('password:'+a.id,8);
   const input=z.object({currentPassword:z.string().min(1).max(512),newPassword}).strict().parse(req.body);
   const {rows:[account]}=await db.query('select * from users where id=$1 and active',[a.id]);
-  if(!account || !['staff','formapoint','local','ednevnik'].includes(account.auth_kind))return deny();
+  if(!account || !['staff','formapoint','mojfilm','local','ednevnik'].includes(account.auth_kind))return deny();
   const pupil=account.auth_kind==='ednevnik';
   const binding=pupil?(await db.query("select source_login from school_mail_identities where uid=$1 and subject=$2 and person_kind='student' and not disabled_by_sync",[account.id,account.source_user_id])).rows[0]:null;
   if(pupil&&(!binding||account.source_project!==process.env.EDNEVNIK_SUPABASE_PROJECT_ID))return deny();
