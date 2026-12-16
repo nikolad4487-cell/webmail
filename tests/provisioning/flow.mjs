@@ -181,7 +181,9 @@ test('Universal routing rejects unregistered and non-native domains even with a 
 test('Wildcard Worker delivers both MojFilm addresses into separate provisioned inboxes',async()=>{
   const name='mojfilm.hr';
   await request('/admin/domains',{body:{org,name,inbound:true,outbound:true,mailbox_backend:'native'}});
+  await db.query(await readFile(new URL('../../migrations/007-mojfilm-account-kind.sql',import.meta.url),'utf8'));
   const users=await Promise.all(['info','zelje'].map(local=>createUser(local+'@'+name)));
+  await db.query("update users set auth_kind='mojfilm' where id=any($1::int[])",[users.map(u=>u.id)]);
   await request('/admin/mailboxes/provision',{body:{org,uids:users.map(u=>u.id)}});
   const {mime}=await import('../../server/mail.ts');
   for(const u of users){
@@ -200,6 +202,21 @@ test('Wildcard Worker delivers both MojFilm addresses into separate provisioned 
     const session=userCookies.get(u.id);
     const {boxes}=await request('/me',{session});
     assert.equal(boxes.length,1);
-    assert.deepEqual((await request('/mail/'+boxes[0].id,{session})).map(x=>x.subject),[u.email]);
+    const route='/mail/'+boxes[0].id;
+    let [message]=await request(route,{session});
+    assert.equal(message.subject,u.email);
+    for(const [action,folder,field,expected] of [
+      ['read','inbox','read',true],['unread','inbox','read',false],
+      ['star','inbox','star',true],['unstar','inbox','star',false],
+      ['junk','junk','path','Junk'],['inbox','inbox','path','INBOX'],
+      ['trash','trash','path','Trash'],['inbox','inbox','path','INBOX'],
+    ]){
+      const messages=[{id:message.id,path:message.path}];
+      const result=await request(route+'/bulk',{session,body:{action,messages}});
+      assert.equal(result.affected,1);
+      [message]=await request(route+'?folder='+folder,{session});
+      assert.equal(message[field],expected,action);
+      assert.equal(message.subject,u.email);
+    }
   }
 });

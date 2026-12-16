@@ -205,7 +205,7 @@ export function setupData(api:Router){
     await transaction(async c=>{
       const {rows:[account]}=await c.query('select * from users where id=$1 for update',[uid]);
       if(!account || (a.role!=='root' && (account.org!==a.org || account.role!=='user' || !!a.school&&account.school!==a.school)))return deny();
-      if(!['staff','formapoint'].includes(account.auth_kind))throw new HttpError(409,'Lozinku dodjeljujete djelatnicima i FormaPoint korisnicima.');
+      if(!['staff','formapoint','mojfilm'].includes(account.auth_kind))throw new HttpError(409,'Lozinku dodjeljujete djelatnicima te FormaPoint i MojFilm.hr korisnicima.');
       if(account.auth_kind==='formapoint'&&account.source_user_id)throw new HttpError(409,'Povezani račun koristi zajedničku FormaPoint lozinku. Korisnik je mijenja u profilu.');
       await c.query("update users set password=$2,password_scheme='scrypt' where id=$1",[uid,await hashPassword(password)]);
       if(account.auth_kind==='staff')await c.query('update school_mail_identities set initial_password=null,issued_at=now() where uid=$1',[uid]);
@@ -222,7 +222,7 @@ export function setupData(api:Router){
     const a=user(req);if(a.role!=='root')return deny();
     const {org}=z.object({org:id.nullable()}).parse(req.body);
     const generated=await transaction(async c=>{
-      const {rows}=await c.query(`select id,email from users where auth_kind in ('staff','formapoint') and active and password is null
+      const {rows}=await c.query(`select id,email from users where auth_kind in ('staff','formapoint','mojfilm') and active and password is null
         and (auth_kind<>'formapoint' or source_user_id is null)
         and ($1::int is null or org=$1) order by id limit 50 for update skip locked`,[org]);
       const result=[];
@@ -310,6 +310,7 @@ export function setupData(api:Router){
           input.recovery=null;
         }
         if(kind==='local' && typeof input.password==='string')input.password_scheme='scrypt';
+        if(kind==='mojfilm'&&(input.source_user_id||input.source_email))throw new HttpError(400,'MojFilm.hr račun koristi lozinku za WebmailHR; povezivanje s vanjskim računom nije konfigurirano.');
         const sourceUser=input.source_user_id ?? (current?.auth_kind===kind?current.source_user_id:undefined);
         if(kind==='ednevnik'||(kind==='formapoint'&&sourceUser)){
           input.source_user_id=sourceId.parse(sourceUser);
@@ -325,7 +326,7 @@ export function setupData(api:Router){
           if(kind==='formapoint'&&input.source_email)throw new HttpError(400,'Za povezivanje FormaPoint računa unesite i stabilni ID.');
           input.source_email=null;
         }
-        if(kind==='formapoint'&&!input.source_user_id && !input.password && !(current?.auth_kind===kind&&current.password))throw new HttpError(400,'Unesite početnu lozinku za WebmailHR.');
+        if(['formapoint','mojfilm'].includes(kind)&&!input.source_user_id && !input.password && !(current?.auth_kind===kind&&current.password))throw new HttpError(400,'Unesite početnu lozinku za WebmailHR.');
         revoke=!!current&&(current.auth_kind!==kind || current.source_project!==input.source_project ||
           current.source_user_id!==input.source_user_id || current.source_email!==input.source_email || current.email!==input.email ||
           current.role!==input.role || current.active!==input.active || typeof input.password==='string');
