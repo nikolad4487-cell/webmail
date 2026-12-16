@@ -53,3 +53,15 @@ test('Connection exceptions remain private and invalid receipts are distinguishe
   const receipt=await run(env,async()=>Response.json({ok:true}));
   assert.match(receipt.rejected,/INVALID_RECEIPT/);
 });
+test('Deployment preserves the dashboard wildcard and routes both MojFilm addresses',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const config=JSON.parse((await readFile(new URL('../../cloudflare/wrangler.jsonc',import.meta.url),'utf8')).replace(/^\s*\/\/.*$/gm,''));
+  assert.equal(config.keep_vars,true);
+  assert.equal(config.vars.ENABLED_RECIPIENTS,undefined);
+  for(const to of ['info@mojfilm.hr','ZELJE@mojfilm.hr']){
+    const result=await run({...env,ENABLED_RECIPIENTS:' * ',...config.vars},async()=>Response.json({ok:true,id:1}),to);
+    assert.equal(result.calls,1);assert.equal(result.rejected,undefined);
+  }
+  assert.match((await run(env,()=>{},'info@mojfilm.hr')).rejected,/WORKER_LIST/);
+  assert.match((await run({...env,ENABLED_RECIPIENTS:'*'},()=>{},'invalid')).rejected,/INVALID_ADDRESS/);
+});

@@ -83,6 +83,8 @@ test('Credential PDF preserves Unicode, institution and separate teacher passwor
  const text=pdfText(Buffer.from(await response.arrayBuffer()));assert.match(text,/Marko Marić Novi/);assert.ok(text.includes(teacherPassword));assert.match(text,/PIN za e-Dnevnik je zaseban/);assert.match(text,/31.10.2028/);
  const otherSchool=(await db.query("insert into schools(org,name) values($1,'Other school') returning id",[org])).rows[0].id;
  const u=(await db.query("insert into users(org,school,email,name,password,role,auth_kind) values($1,$2,'scope@skolehr.xyz','Scope','unused','admin','staff') returning id",[org,otherSchool])).rows[0];
+ const box=(await db.query("insert into mailboxes(org,address,label) values($1,'scope@skolehr.xyz','Scope') returning id",[org])).rows[0];
+ await db.query('insert into grants(uid,box) values($1,$2)',[u.id,box.id]);
  const key='c'.repeat(64);await db.query("insert into sessions values($1,$2,now()+interval '1 hour')",[createHash('sha256').update(key).digest('hex'),u.id]);
  await request('/admin/users/'+teacherRecord.uid+'/credentials.pdf',{cookie:'wm_session='+key,status:403});
 });

@@ -45,6 +45,7 @@ before(async()=>{
   const orgAdmin=await createUser('admin@skolehr.xyz',org,{role:'admin'});admin=userCookies.get(orgAdmin.id);
   // Existing admin mailbox avoids including the administrator in candidate assertions.
   await db.query("insert into mailboxes(org,address,label) values($1,$2,'Admin IMAP')",[org,orgAdmin.email]);
+  await db.query('insert into grants(uid,box) select $1,id from mailboxes where address=$2',[orgAdmin.id,orgAdmin.email]);
   alice=await createUser('alice@skolehr.xyz');bob=await createUser('bob@skolehr.xyz');
   await createUser('disabled@skolehr.xyz',org,{active:false});
   await createUser('zoho@formapoint.online',foreign);
@@ -176,4 +177,29 @@ test('Universal routing rejects unregistered and non-native domains even with a 
   assert.equal((await deliverTo('first@newschool.example')).status,403);
   await db.query("update domains set inbound=true where name='newschool.example'");
   assert.equal((await db.query("select count(*)::int n from mailboxes where address='unknown@unregistered.example'")).rows[0].n,0);
+});
+test('Wildcard Worker delivers both MojFilm addresses into separate provisioned inboxes',async()=>{
+  const name='mojfilm.hr';
+  await request('/admin/domains',{body:{org,name,inbound:true,outbound:true,mailbox_backend:'native'}});
+  const users=await Promise.all(['info','zelje'].map(local=>createUser(local+'@'+name)));
+  await request('/admin/mailboxes/provision',{body:{org,uids:users.map(u=>u.id)}});
+  const {mime}=await import('../../server/mail.ts');
+  for(const u of users){
+    const raw=await mime({from:'sender@example.test',to:[u.email],subject:u.email,text:'Test'});
+    const originalFetch=globalThis.fetch;
+    globalThis.fetch=async(url,options)=>{
+      assert.equal(url,'https://webmailhr.com/api/inbound/cloudflare');
+      return originalFetch(base+'/api/inbound/cloudflare',options);
+    };
+    try{
+      let reason;
+      await worker.email({from:'sender@example.test',to:u.email,rawSize:raw.length,raw:new Blob([raw]).stream(),setReject:r=>{reason=r;}},
+        {INBOUND_URL:'https://webmailhr.com/api/inbound/cloudflare',INBOUND_SECRET:process.env.CLOUDFLARE_INBOUND_SECRET,ENABLED_RECIPIENTS:'*'});
+      assert.equal(reason,undefined);
+    }finally{globalThis.fetch=originalFetch;}
+    const session=userCookies.get(u.id);
+    const {boxes}=await request('/me',{session});
+    assert.equal(boxes.length,1);
+    assert.deepEqual((await request('/mail/'+boxes[0].id,{session})).map(x=>x.subject),[u.email]);
+  }
 });

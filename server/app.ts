@@ -87,10 +87,12 @@ api.get('/health',async (_req,res)=>{
 });
 const localAccount = "(role='root' or ($2::boolean and right(email,5)='.test'))";
 const studentBox = "(u.auth_kind<>'ednevnik' or (m.address=u.email and not m.shared and (right(u.email,12)='@skolehr.xyz' or ($2::boolean and right(u.email,13)='@skolehr.test'))))";
+const hasPersonalMailbox = `exists(select 1 from grants g join mailboxes m on m.id=g.box
+  where g.uid=u.id and m.org=u.org and m.address=u.email and m.active and not m.shared and ${studentBox})`;
 const studentDomains=new Set((process.env.EDNEVNIK_LOGIN_DOMAINS || 'skolehr.xyz,eskole.me')
   .split(',').map(domain=>domain.trim().toLowerCase()).filter(Boolean));
 if(demo)studentDomains.add('skolehr.test');
-const noMailbox=()=>new HttpError(403,'Prijava je uspjela. Administrator treba dodijeliti pristup sandučiću.');
+const noMailbox=()=>new HttpError(403,'Prijava nije moguća. Administrator treba aktivirati osobni sandučić za ovu adresu i dodijeliti vam pristup.');
 async function signIn(req:Request,res:Response,adminLogin=false){
   const input=z.object({identifier:z.string().trim().min(1).max(254),password:z.string().min(1).max(512),
     remember:z.boolean().optional()}).strict().parse(req.body);
@@ -142,8 +144,9 @@ async function signIn(req:Request,res:Response,adminLogin=false){
   await transaction(async client=>{
     const {rows:[account]}=await client.query('select role,password,password_scheme,source_project,source_user_id,source_email from users where id=$1 and auth_kind=$2 and active for update',[verifiedId,kind]);
     if(!account || (adminOrigin && adminLogin && account.role!=='root') || account.password!==checkedHash || (checkedHash&&account.password_scheme!==linked?.password_scheme) || (source && (account.source_project!==source.projectId || account.source_user_id!==source.userId || account.source_email!==checkedSourceEmail))) throw invalidLogin();
-    if(source && !(await client.query(`select 1 from grants g join mailboxes m on m.id=g.box join users u on u.id=g.uid
-      where u.id=$1 and m.active and ${studentBox} limit 1`,[verifiedId,demo])).rowCount) throw noMailbox();
+    // The separate root console must remain usable to provision the first mailbox.
+    if(!(adminLogin && account.role==='root') && !(await client.query(
+      `select 1 from users u where u.id=$1 and ${hasPersonalMailbox}`,[verifiedId,demo])).rowCount) throw noMailbox();
     await client.query('delete from login_limits where key=$1',[digest(rateKey)]);
     await client.query('insert into sessions values($1,$2,$3)',[digest(key),verifiedId,new Date(Date.now()+lifetime)]);
   });
@@ -200,7 +203,7 @@ setupAutomation(api);
 api.use(async (req,_res,next)=>{
   const key=session(req);
   if(!key) throw new HttpError(401,'Prijavite se za nastavak.');
-  const {rows:[account]}=await db.query(`select u.id,u.org,u.school,u.email,u.name,u.role,u.auth_kind,exists(select 1 from school_mail_identities si where si.uid=u.id and si.person_kind='student' and si.subject=u.source_user_id and not si.disabled_by_sync) as student_password,(u.auth_kind='formapoint' and u.source_project is not null and u.source_user_id is not null and u.source_email is not null) as shared_password from users u join sessions s on s.uid=u.id where s.token=$1 and s.expires>now() and u.active and (u.auth_kind<>'local' or ${localAccount})`,[digest(key),demo]);
+  const {rows:[account]}=await db.query(`select u.id,u.org,u.school,u.email,u.name,u.role,u.auth_kind,exists(select 1 from school_mail_identities si where si.uid=u.id and si.person_kind='student' and si.subject=u.source_user_id and not si.disabled_by_sync) as student_password,(u.auth_kind='formapoint' and u.source_project is not null and u.source_user_id is not null and u.source_email is not null) as shared_password from users u join sessions s on s.uid=u.id where s.token=$1 and s.expires>now() and u.active and (u.auth_kind<>'local' or ${localAccount}) and (u.role='root' or ${hasPersonalMailbox})`,[digest(key),demo]);
   if(!account || (adminOrigin && (account.role==='root')!==isAdminSite(req))) throw new HttpError(401,'Sesija je istekla.');
   Object.assign(req,{account}); next();
 });

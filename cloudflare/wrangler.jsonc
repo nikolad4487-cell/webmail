@@ -3,9 +3,10 @@
   "main": "email-worker.mjs",
   "compatibility_date": "2026-11-19",
   "workers_dev": false,
+  // Preserve ENABLED_RECIPIENTS configured for this Worker in the dashboard.
+  "keep_vars": true,
   "vars": {
-    "INBOUND_URL": "https://webmailhr.com/api/inbound/cloudflare",
-    "ENABLED_RECIPIENTS": "demo@skolehr.xyz"
+    "INBOUND_URL": "https://webmailhr.com/api/inbound/cloudflare"
   }
   // Secret: npx wrangler secret put INBOUND_SECRET --config cloudflare/wrangler.jsonc
   // No HTTP route, catch-all, DNS or MX changes in this configuration.

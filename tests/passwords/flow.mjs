@@ -19,6 +19,11 @@ async function request(path,{session=admin,body,method=body?'POST':'GET',status=
   return {body:JSON.parse(output),cookie:r.headers.get('set-cookie')?.split(';')[0]};
 }
 const login=(email,password,status=200)=>request('/login',{session:null,body:{identifier:email,password},status});
+async function grantPersonal(uid){
+ const {rows:[box]}=await db.query('insert into mailboxes(org,address,label) select org,email,name from users where id=$1 returning id',[uid]);
+ await db.query('insert into grants(uid,box,can_send) values($1,$2,true)',[uid,box.id]);
+ return box.id;
+}
 async function saveUser(email,kind,password,extra={}){
   await request('/admin/users',{body:{org,email,name:email,school:null,role:'user',active:true,recovery:null,auth_kind:kind,...(password?{password}:{}),...extra}});
   return (await request('/admin/users')).body.find(x=>x.email===email);
@@ -59,6 +64,7 @@ before(async()=>{
   const {default:app}=await import('../../server/app.ts');server=app.listen(0,'127.0.0.1');await once(server,'listening');base='http://127.0.0.1:'+server.address().port;
   admin=(await request('/auth/admin-login',{session:null,body:{identifier:'root@formapoint.test',password:initial}})).cookie;
   const other=(await db.query("insert into users(org,email,name,password,role,auth_kind) values($1,'admin@other.test','Other',$2,'admin','staff') returning id",[secondOrg,rootHash])).rows[0];
+  await grantPersonal(other.id);await grantPersonal(staff.id);
   otherAdmin=(await login('admin@other.test',initial)).cookie;
   linked=await saveUser('linked@formapoint.test','formapoint',undefined,{source_user_id:'linked-source',source_email:'linked@external.test'});
   externalSelf=await saveUser('self@formapoint.test','formapoint',undefined,{source_user_id:'self-source',source_email:'self@external.test'});
@@ -67,6 +73,7 @@ before(async()=>{
     await db.query('insert into grants(uid,box,can_send) values($1,$2,true)',[u.id,box]);
   }
   student=(await db.query("insert into users(org,email,name,password,auth_kind,source_project,source_user_id) values($1,'student@skolehr.test','Student',null,'ednevnik','ednevnik-local','student-id') returning id",[org])).rows[0];
+  await grantPersonal(student.id);
   const token='a'.repeat(64);await db.query("insert into sessions(token,uid,expires) values($1,$2,now()+interval '1 hour')",[digest(token),student.id]);student.cookie='wm_session='+token;
 });
 after(async()=>{server?.close();sourceServer?.close();await db?.end();});
@@ -76,6 +83,8 @@ test('Admin assigns ordinary staff/FormaPoint passwords; generator creates eight
   assert.match(generated,/^[a-zA-Z0-9]{8}$/);
   for(const [address,kind]of [['assigned@skolehr.test','staff'],['assigned@formapoint.test','formapoint']]){
     const u=await saveUser(address,kind,initial);
+    assert.equal((await login(address,initial,403)).cookie,undefined);
+    await grantPersonal(u.id);
     const first=(await login(address,initial)).cookie;assert.ok(first);
     const {rows:[stored]}=await db.query('select password,password_scheme from users where id=$1',[u.id]);
     assert.notEqual(stored.password,initial);assert.equal(stored.password_scheme,'scrypt');
@@ -141,4 +150,20 @@ test('Bulk generation excludes linked FormaPoint accounts and preserves their so
   const result=(await request('/admin/users/initial-passwords',{body:{org}})).body.generated;
   assert.equal(result.some(x=>x.email===linked.email||x.email===user.email),false);
   assert.equal((await db.query('select password from users where id=$1',[user.id])).rows[0].password,null);
+});
+test('Only an active personal mailbox with access allows mail login and continuing a session',async()=>{
+ const email='mailbox-check@skolehr.test';
+ const u=await saveUser(email,'staff',initial);
+ const box=await grantPersonal(u.id);
+ const session=(await login(email,initial)).cookie;
+ await db.query('update mailboxes set active=false where id=$1',[box]);
+ await request('/me',{session,status:401});
+ await login(email,initial,403);
+ await db.query('update mailboxes set active=true,shared=true where id=$1',[box]);
+ await login(email,initial,403);
+ await db.query('update mailboxes set shared=false where id=$1',[box]);
+ await db.query('delete from grants where box=$1',[box]);
+ await login(email,initial,403);
+ await db.query('insert into grants(uid,box) values($1,$2)',[u.id,box]);
+ assert.ok((await login(email,initial)).cookie);
 });

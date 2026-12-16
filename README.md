@@ -688,3 +688,14 @@ uključuje opseg škole, nepromijenjen PIN, učenika/roditelja, Unicode PDF, pro
 učiteljske lozinke i nedostupan izvor. Regresije: native, provisioning, lozinke,
 FormaPoint, welcome, Prisma-style migracije/RLS i build. e-Matica ima svoj build i
 testove. PDF je renderiran i vizualno pregledan s izmišljenim podacima.
+
+### Provjera prijave i dolaznih poruka
+
+Prijava u poštu zahtijeva aktivan osobni sandučić s adresom korisnika u istoj organizaciji i dodijeljenim pristupom. Sam pristup dijeljenom sandučiću nije dovoljan. Zasebna prijava glavnog administratora ostaje dostupna za otvaranje sandučića.
+
+Prilikom objave Worker zadržava varijablu `ENABLED_RECIPIENTS` iz Cloudflare postavki. Bez postavljene vrijednosti vrijedi samo demo adresa. Nakon izmjena provjerite aktivnu verziju u Deployments i pošaljite novu probnu poruku. GitHub objava aplikacije sama ne objavljuje Worker.
+
+- `WORKER_LIST` znači da aktivni Worker nije dobio zvjezdicu niti je primatelj na popisu.
+- `INVALID_ADDRESS` označava neispravan format primatelja.
+- Za `HTTP_403` provjerite dopuštenu domenu, postavku Cloudflare / Mailjet te primanje i slanje. Za `HTTP_404` provjerite adresu API-ja i postoji li aktivan osobni sandučić s pohranom native.
+- Za `HTTP_401` provjerite podudarnost tajni bez ispisa njihovih vrijednosti.
