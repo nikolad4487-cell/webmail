@@ -4,6 +4,7 @@ export const accountKinds = [
   ['ednevnik','Učenik · e-Dnevnik'],
   ['formapoint','FormaPoint'],
   ['mojfilm','MojFilm.hr'],
+  ['niksxp','NiksXP'],
 ] as const;
 export type AccountKind=typeof accountKinds[number][0];
 export const usesUsername=(kind:AccountKind)=>kind==='ednevnik'||kind==='formapoint';

@@ -36,7 +36,7 @@ before(async()=>{
   const {staffSecret}=await import('../../server/identity.ts');
   org=(await db.query("insert into organizations(name) values('Passwords') returning id")).rows[0].id;
   const secondOrg=(await db.query("insert into organizations(name) values('Other') returning id")).rows[0].id;
-  await db.query("insert into domains(name,org) values('formapoint.test',$1),('skolehr.test',$1),('mojfilm.test',$1),('other.test',$2)",[org,secondOrg]);
+  await db.query("insert into domains(name,org) values('formapoint.test',$1),('skolehr.test',$1),('mojfilm.test',$1),('niksxp.test',$1),('other.test',$2)",[org,secondOrg]);
   const rootHash=await hashPassword(initial);
   await db.query("insert into users(org,email,name,password,role) values($1,'root@formapoint.test','Root',$2,'root')",[org,rootHash]);
   staff=(await db.query("insert into users(org,email,name,password,auth_kind) values($1,'legacy@skolehr.test','Legacy',$2,'staff') returning *",[org,await hashPassword(staffSecret('12345678'))])).rows[0];
@@ -190,6 +190,33 @@ test('MojFilm category uses a local Webmail password with reset, session revocat
   await request('/admin/users/'+user.id+'/password',{session:otherAdmin,method:'POST',status:403});
   await db.query(await readFile(new URL('../../server/schema.sql',import.meta.url),'utf8'));
   for(const name of ['002-mail-passwords.sql','006-school-mailboxes.sql','007-mojfilm-account-kind.sql','007-mojfilm-account-kind.sql']){
+    await db.query(await readFile(new URL('../../migrations/'+name,import.meta.url),'utf8'));
+  }
+  assert.ok((await login(user.email,reset)).cookie);
+  await assert.rejects(db.query('update users set password=null where id=$1',[user.id]),{code:'23514'});
+  await assert.rejects(db.query("update users set source_project='foreign',source_user_id='foreign' where id=$1",[user.id]),{code:'23514'});
+});
+
+test('NiksXP category uses a local Webmail password with reset, session revocation and repeatable migrations',async()=>{
+  const before=sourceCalls;
+  const user=await saveUser('viewer@niksxp.test','niksxp','Abcd1234');
+  await login(user.email,"Abcd1234",403);
+  await grantPersonal(user.id);
+  const session=(await login(user.email,'Abcd1234')).cookie;
+  await request('/account/password',{session,body:{currentPassword:'wrong',newPassword:'Zyxw9876'},status:401});
+  await request('/account/password',{session,body:{currentPassword:'Abcd1234',newPassword:'abcdefgh'},status:400});
+  await request('/account/password',{session,body:{currentPassword:'Abcd1234',newPassword:'Zyxw9876'}});
+  await request('/me',{session,status:401});
+  await login(user.email,'Abcd1234',401);
+  assert.ok((await login(user.email,'Zyxw9876')).cookie);
+  const reset=(await request('/admin/users/'+user.id+'/password',{method:'POST'})).body.password;
+  assert.ok((await login(user.email,reset)).cookie);
+  assert.equal(sourceCalls,before,'NiksXP never authenticates against a different application');
+  await request('/admin/users',{body:{org,email:'missing@niksxp.test',name:'Missing',school:null,role:'user',active:true,recovery:null,auth_kind:'niksxp'},status:400});
+  await request('/admin/users',{body:{org,email:'external@niksxp.test',name:'External',school:null,role:'user',active:true,recovery:null,auth_kind:'niksxp',password:'Abcd1234',source_user_id:'unsupported'},status:400});
+  await request('/admin/users/'+user.id+'/password',{session:otherAdmin,method:'POST',status:403});
+  await db.query(await readFile(new URL('../../server/schema.sql',import.meta.url),'utf8'));
+  for(const name of ['002-mail-passwords.sql','006-school-mailboxes.sql','008-niksxp-account-kind.sql','008-niksxp-account-kind.sql']){
     await db.query(await readFile(new URL('../../migrations/'+name,import.meta.url),'utf8'));
   }
   assert.ok((await login(user.email,reset)).cookie);

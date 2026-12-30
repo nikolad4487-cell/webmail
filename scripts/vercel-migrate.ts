@@ -1,5 +1,5 @@
 import {migrationFailureMessage} from './migration-diagnostics.js';
-if(['1','identity','mojfilm'].includes(process.env.WEBMAIL_MIGRATE_ON_BUILD||'')){
+if(['1','identity','mojfilm','niksxp'].includes(process.env.WEBMAIL_MIGRATE_ON_BUILD||'')){
   if(process.env.VERCEL_ENV!=='production'){
     console.log('WebmailHR: migracija je preskočena izvan produkcijske objave.');
   }else{
@@ -10,11 +10,11 @@ if(['1','identity','mojfilm'].includes(process.env.WEBMAIL_MIGRATE_ON_BUILD||'')
       process.exitCode=1;
     }else{
       try{
-        if(['identity','mojfilm'].includes(process.env.WEBMAIL_MIGRATE_ON_BUILD||'')){
+        if(['identity','mojfilm','niksxp'].includes(process.env.WEBMAIL_MIGRATE_ON_BUILD||'')){
           const {readFile}=await import('node:fs/promises');
           const {db}=await import('../server/db.js');
           try{
-            const path=process.env.WEBMAIL_MIGRATE_ON_BUILD==='mojfilm'?'../migrations/007-mojfilm-account-kind.sql':'../server/migrations/20261120-electronic-identity.sql';
+            const path=process.env.WEBMAIL_MIGRATE_ON_BUILD==='niksxp'?'../migrations/008-niksxp-account-kind.sql':process.env.WEBMAIL_MIGRATE_ON_BUILD==='mojfilm'?'../migrations/007-mojfilm-account-kind.sql':'../server/migrations/20261120-electronic-identity.sql';
             const sql=await readFile(new URL(path,import.meta.url),'utf8');
             const {transaction}=await import('../server/db.js');
             await transaction(async client=>{
