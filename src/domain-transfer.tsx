@@ -21,9 +21,10 @@ export function DomainTransfer({input,completed,onBusyChange}:{input:DomainTrans
     <p>Za domenu s povezanim podacima upotrijebite automatski prijenos. Prijenos čuva postojeće postavke domene; ostale izmjene spremite zasebno.</p>
     {!plan&&<button type="button" className="secondary" disabled={busy} onClick={preview}>{busy?'Priprema…':'Automatski promijeni organizaciju korisnicima i domeni'}</button>}
     {plan&&<><h3>Potvrda prijenosa: {plan.name}</h3><p>Iz <strong>{plan.fromName}</strong> u <strong>{plan.toName}</strong>.</p>
-      <p>Korisnici: {plan.users.length} · Sandučići: {plan.mailboxes.length} · Aliasi: {plan.aliases} · Pošiljatelji: {plan.senders}</p>
+      <p>Korisnici: {plan.users.length} · Sandučići: {plan.mailboxes.length} · Aliasi: {plan.aliases} · Pošiljatelji: {plan.senders} · Škole: {plan.schools?.length??0}</p>
       {!!plan.users.length&&<details><summary>Korisnici koji se prenose ({plan.users.length})</summary><ul>{plan.users.map(u=><li key={u.id}>{u.name} — {u.email}{u.role==='admin'?' (administrator organizacije)':''}</li>)}</ul></details>}
       {!!plan.mailboxes.length&&<details><summary>Sandučići koji se prenose ({plan.mailboxes.length})</summary><ul>{plan.mailboxes.map(b=><li key={b.id}>{b.address}</li>)}</ul></details>}
+      {!!plan.schools?.length&&<details><summary>Škole koje se prenose ({plan.schools.length})</summary><ul>{plan.schools.map(s=><li key={s.id}>{s.name}</li>)}</ul><p>Veze s e-Maticom i e-Dnevnikom ostaju sačuvane. Nastavnički PIN-ovi se ne mijenjaju.</p></details>}
       <p>Adrese, lozinke, poruke i privitci ostaju sačuvani. Ovlasti unutar prenesene organizacije ostaju iste. Korisnici će se morati ponovno prijaviti.</p>
       {!!plan.blockers.length&&<div className="error" role="alert"><p>Prijenos zahtijeva dodatno uređivanje:</p><ul>{plan.blockers.map(reason=><li key={reason}>{reason}</li>)}</ul></div>}
       <div className="actions"><button type="button" className="primary" disabled={busy||!!plan.blockers.length} onClick={transfer}>{busy?'Prijenos…':'Potvrdi prijenos domene i korisnika'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>setPlan(undefined)}>Odustani od prijenosa</button></div>
