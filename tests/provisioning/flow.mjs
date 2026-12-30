@@ -220,3 +220,56 @@ test('Wildcard Worker delivers both MojFilm addresses into separate provisioned 
     }
   }
 });
+
+
+test('Root can reassign an unused domain and preserve its mail settings',async()=>{
+  await db.query("insert into domains(name,org,inbound,outbound,mailbox_backend) values('move.test',$1,false,true,'imap')",[org]);
+  await request('/admin/domains',{body:{key:'move.test',name:'move.test',org:foreign,inbound:false,outbound:true}});
+  assert.deepEqual((await db.query("select org,inbound,outbound,mailbox_backend from domains where name='move.test'")).rows[0],{org:foreign,inbound:false,outbound:true,mailbox_backend:'imap'});
+  assert.equal((await db.query("select count(*)::int n from audits where action='domains.organization.change' and target=$1",['move.test:'+org+'->'+foreign])).rows[0].n,1);
+  assert.equal((await request('/admin/domains',{session:admin})).some(x=>x.name==='move.test'),false);
+  await request('/admin/domains',{body:{key:'move.test',name:'move.test',org:999999,inbound:true,outbound:false},status:400});
+  assert.equal((await db.query("select org from domains where name='move.test'")).rows[0].org,foreign);
+});
+test('Organization administrators cannot move domains or modify another organization domain',async()=>{
+  await db.query("insert into domains(name,org) values('admin-move.test',$1)",[org]);
+  await request('/admin/domains',{session:admin,body:{key:'admin-move.test',name:'admin-move.test',org:foreign,inbound:true,outbound:true},status:403});
+  await request('/admin/domains',{session:admin,body:{key:'move.test',name:'move.test',org,inbound:true,outbound:true},status:403});
+  await request('/admin/domains',{session:admin,body:{key:'admin-move.test',name:'admin-move.test',org,inbound:false,outbound:true}});
+  assert.equal((await db.query("select org from domains where name='admin-move.test'")).rows[0].org,org);
+});
+test('Used domains stay in their organization, including inactive users, mailboxes, aliases and senders',async()=>{
+  const names=['used-user.test','used-box.test','used-alias.test','used-sender.test'];
+  for(const name of names)await db.query('insert into domains(name,org) values($1,$2)',[name,org]);
+  await createUser('disabled@used-user.test',org,{active:false});
+  await db.query("insert into mailboxes(org,address,label) values($1,'box@used-box.test','Box')",[org]);
+  await db.query("insert into aliases values('alias@used-alias.test',$1,false)",[demoBox]);
+  await db.query("insert into senders(org,address,reply_to,kind) values($1,'sender@used-sender.test','demo@skolehr.xyz','order')",[org]);
+  for(const name of names){
+    const result=await request('/admin/domains',{body:{key:name,name,org:foreign,inbound:false,outbound:false},status:409});
+    assert.match(result.error,/povezane/);
+    assert.deepEqual((await db.query('select org,inbound,outbound from domains where name=$1',[name])).rows[0],{org,inbound:true,outbound:true});
+  }
+  assert.equal((await db.query("select count(*)::int n from audits where action='domains.organization.change' and target like 'used-%'")).rows[0].n,0);
+});
+test('A domain transfer waits for an in-flight writer and then rejects the newly used domain',async()=>{
+  await db.query("insert into domains(name,org) values('concurrent-move.test',$1)",[org]);
+  const writer=await db.connect();
+  try{
+    await writer.query('begin');
+    await writer.query("select 1 from domains where name='concurrent-move.test' for share");
+    await writer.query("insert into users(org,email,name,password,auth_kind) values($1,'writer@concurrent-move.test','Writer',$2,'staff')",[org,hash]);
+    const moving=request('/admin/domains',{body:{key:'concurrent-move.test',name:'concurrent-move.test',org:foreign,inbound:true,outbound:true},status:409});
+    // Observe the database lock rather than assuming an HTTP timing window.
+    let waiting=false;
+    for(let i=0;i<80;i++){
+      waiting=(await db.query("select exists(select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and query like 'select * from domains%') as waiting")).rows[0].waiting;
+      if(waiting)break;
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    await writer.query('commit');
+    await moving;
+    assert.equal(waiting,true);
+    assert.equal((await db.query("select org from domains where name='concurrent-move.test'")).rows[0].org,org);
+  }finally{await writer.query('rollback');writer.release();}
+});

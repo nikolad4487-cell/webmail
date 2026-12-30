@@ -36,7 +36,7 @@ async function syncPerson(p:z.infer<typeof person>){
   const cfg=config();requireNativeSetup();
   return transaction(async c=>{
     await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[`identity:${cfg.project}:${p.id}`]);
-    const {rows:[domain]}=await c.query("select org from domains where name=$1 and mailbox_backend='native' and inbound and outbound",[cfg.domain]);
+    const {rows:[domain]}=await c.query("select org from domains where name=$1 and mailbox_backend='native' and inbound and outbound for share",[cfg.domain]);
     if(!domain)throw new HttpError(409,'Omogućite Cloudflare / Mailjet za FormaPoint domenu.');
     const {rows:bound}=await c.query(`select u.* from users u left join directory_identities d on d.uid=u.id
       where (u.auth_kind='formapoint' and u.source_project=$1 and u.source_user_id=$2) or (d.project=$1 and d.subject=$2)`,[cfg.project,p.id]);

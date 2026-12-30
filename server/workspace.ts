@@ -183,7 +183,7 @@ export function setupData(api:Router){
         if(x.remove) await c.query('delete from grants where uid=$1 and box=$2',[x.uid,box]);
         else await c.query('insert into grants values($1,$2,$3,$4) on conflict(uid,box) do update set can_send=excluded.can_send,can_calendar=excluded.can_calendar',[x.uid,box,x.can_send,x.can_calendar]);
       }else{
-        if(!(await c.query('select 1 from domains where org=$1 and name=$2',[m.org,addressing(x.address)])).rowCount) deny();
+        if(!(await c.query('select 1 from domains where org=$1 and name=$2 for share',[m.org,addressing(x.address)])).rowCount) deny();
         if(x.remove) await c.query('delete from aliases where address=$1 and box=$2',[x.address,box]);
         else {
           await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[x.address]);
@@ -249,6 +249,7 @@ export function setupData(api:Router){
     const input:Record<string,unknown>=t.schema.parse(req.body);
     const org=a.role==='root' && name!=='organizations'?id.parse(req.body.org):a.org;
     if(name==='organizations' && a.role!=='root') deny();
+    if(name==='domains'&&a.role!=='root'&&req.body.org!=null&&id.parse(req.body.org)!==a.org)deny();
     const identity=name==='domains'?'name':'id';
     const requested=req.body.key==null?null:identity==='name'?tables.domains.schema.shape.name.parse(req.body.key):id.parse(req.body.key);
     if(name==='domains' && requested!==null && requested!==input.name) throw new HttpError(400,'Za novu domenu dodajte novi zapis.');
@@ -257,7 +258,7 @@ export function setupData(api:Router){
       if(requested!==null){
         const result=await c.query(`select * from ${name} where ${identity}=$1 for update`,[requested]);
         current=result.rows[0];
-        if(!current || (name!=='organizations' && current.org!==org) || (name==='users' && a.role!=='root' && current.role!=='user')) deny();
+        if(!current || (name!=='organizations' && current.org!==org && !(name==='domains'&&a.role==='root')) || (name==='users' && a.role!=='root' && current.role!=='user')) deny();
         if(name==='mailboxes'&&current.storage_kind==='native'&&(current.address!==input.address||input.shared)){
           throw new HttpError(409,'Adresa osobnog Cloudflare sandučića ne može se mijenjati niti pretvoriti u zajednički sandučić.');
         }
@@ -274,6 +275,18 @@ export function setupData(api:Router){
       }
       let revoke=false;
       if(name==='domains'){
+        if(current&&current.org!==org){
+          if(a.role!=='root')return deny();
+          if(!(await c.query('select 1 from organizations where id=$1 for key share',[org])).rowCount)throw new HttpError(400,'Odaberite postojeću organizaciju.');
+          const {rows:[dependencies]}=await c.query(`select
+            exists(select 1 from users where split_part(email,'@',2)=$1)
+            or exists(select 1 from mailboxes where split_part(address,'@',2)=$1)
+            or exists(select 1 from aliases where split_part(address,'@',2)=$1)
+            or exists(select 1 from senders where split_part(address,'@',2)=$1 or split_part(reply_to,'@',2)=$1) as used`,[current.name]);
+          if(dependencies.used)throw new HttpError(409,'Domena ima povezane korisnike, sandučiće, aliase ili pošiljatelje. Za promjenu organizacije potreban je i prijenos povezanih podataka.');
+          input.org=org;
+          await c.query("insert into audits(uid,action,target) values($1,'domains.organization.change',$2)",[a.id,current.name+':'+current.org+'->'+org]);
+        }
         input.mailbox_backend=input.mailbox_backend??current?.mailbox_backend??'imap';
         if(a.role!=='root'&&input.mailbox_backend!==(current?.mailbox_backend??'imap'))return deny();
         if(input.mailbox_backend==='native'){
@@ -339,7 +352,7 @@ export function setupData(api:Router){
         if(conflict.rowCount) throw new HttpError(409,'Adresa za prijavu već pripada drugom korisniku.');
       }
       const address=input.address || input.email;
-      if(address && !(await c.query('select 1 from domains where org=$1 and name=$2',[org,addressing(String(address))])).rowCount) throw new HttpError(400,'Domena nije registrirana za ovu organizaciju.');
+      if(address && !(await c.query('select 1 from domains where org=$1 and name=$2 for share',[org,addressing(String(address))])).rowCount) throw new HttpError(400,'Domena nije registrirana za ovu organizaciju.');
       if(name==='mailboxes' || name==='senders'){
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[address]);
         const conflict=await c.query('select 1 from aliases where address=$1 and ($2 or send_as)',[address,name==='mailboxes']);

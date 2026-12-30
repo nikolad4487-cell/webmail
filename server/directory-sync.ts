@@ -33,7 +33,7 @@ export async function prepareDirectoryPerson(config:Config,person:DirectoryPerso
     const {rows:[organization]}=await client.query('insert into organizations(name) values($1) on conflict(name) do update set name=excluded.name returning id',[config.organization]);
     const org=organization.id as number;
     await client.query('insert into domains(name,org) values($1,$2) on conflict do nothing',[config.domain,org]);
-    const domain=await client.query('select 1 from domains where name=$1 and org=$2',[config.domain,org]);
+    const domain=await client.query('select 1 from domains where name=$1 and org=$2 for share',[config.domain,org]);
     if(!domain.rowCount) throw new DirectoryConflict('Poštanska domena pripada drugoj organizaciji.');
     const {rows:bindings}=await client.query(`select u.* from users u left join directory_identities d on d.uid=u.id
       where (d.project=$1 and d.subject=$2) or (u.source_project=$1 and u.source_user_id=$2)`,[config.project,person.subject]);

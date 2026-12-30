@@ -32,7 +32,7 @@ export async function syncSchoolPerson(input:unknown,run:string){
  const p=schoolPerson.parse(input),rawName=p.name,cfg=config();p.name=schoolIdentityName(p.name);requireNativeSetup();
  return transaction(async c=>{
   await c.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['identity:'+cfg.project+':'+p.subject]);
-  const {rows:[domain]}=await c.query("select org from domains where name='skolehr.xyz' and mailbox_backend='native' and inbound and outbound");
+  const {rows:[domain]}=await c.query("select org from domains where name='skolehr.xyz' and mailbox_backend='native' and inbound and outbound for share");
   if(!domain)throw new HttpError(409,'Uključite Cloudflare / Mailjet za skolehr.xyz.');
   const {rows:bindings}=await c.query(`select u.*,s.source_login,s.person_kind,s.disabled_by_sync from users u
     left join school_mail_identities s on s.uid=u.id

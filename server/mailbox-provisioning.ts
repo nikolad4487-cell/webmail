@@ -10,7 +10,7 @@ export function requireNativeSetup(){
 export async function usesNativeDomain(c:Pick<PoolClient,'query'>,address:string,org?:number){
   const domain=addressing(address);
   const result=await c.query(`select 1 from domains where name=$1 and ($2::int is null or org=$2)
-    and mailbox_backend='native' and inbound and outbound`,[domain,org??null]);
+    and mailbox_backend='native' and inbound and outbound for share`,[domain,org??null]);
   return !!result.rowCount;
 }
 export async function attachPersonalOwner(c:PoolClient,box:number,org:number,address:string){
