@@ -273,3 +273,113 @@ test('A domain transfer waits for an in-flight writer and then rejects the newly
     assert.equal((await db.query("select org from domains where name='concurrent-move.test'")).rows[0].org,org);
   }finally{await writer.query('rollback');writer.release();}
 });
+
+let transferUsers,transferBoxes,transferSender,transferMessage,transferBefore;
+const transferInput={name:'transfer.test',fromOrg:0,org:0};
+async function previewTransfer(x=transferInput,session=root){return request('/admin/domains/transfer-preview',{session,body:x});}
+const confirmTransfer=(plan,extra={})=>request('/admin/domains/transfer',{body:{name:plan.name,fromOrg:plan.fromOrg,org:plan.org,token:plan.token},...extra});
+test('Transfer preview is root-only and lists domain users, inboxes, aliases and senders without mutating anything',async()=>{
+  transferInput.fromOrg=org;transferInput.org=foreign;
+  await db.query("insert into domains(name,org,mailbox_backend) values('transfer.test',$1,'native')",[org]);
+  transferUsers=[await createUser('ana@transfer.test'),await createUser('inactive@transfer.test',org,{active:false})];
+  await db.query("update users set auth_kind='mojfilm' where id=any($1::int[])",[transferUsers.map(u=>u.id)]);
+  transferBoxes=[];
+  for(const u of transferUsers){
+    const b=(await db.query("insert into mailboxes(org,address,label,storage_kind) values($1,$2,'Transfer box','native') returning id",[org,u.email])).rows[0].id;
+    transferBoxes.push(b);await db.query('insert into grants(uid,box,can_send,can_calendar) values($1,$2,true,true)',[u.id,b]);
+  }
+  await db.query("insert into aliases values('alias@transfer.test',$1,true)",[transferBoxes[0]]);
+  transferSender=(await db.query("insert into senders(org,address,reply_to,kind) values($1,'news@transfer.test','ana@transfer.test','promotion') returning id",[org])).rows[0].id;
+  await db.query("insert into subscriptions values($1,'news','recipient@example.test',true)",[transferSender]);
+  await db.query("insert into deliveries(sender,external_id,recipient,status) values($1,'old-delivery','recipient@example.test','submitted')",[transferSender]);
+  transferMessage=(await db.query("insert into native_messages(box,path,raw,subject,text_body,sent_at,bytes) values($1,'INBOX',$2,'Kept message','Kept body',now(),100) returning id",[transferBoxes[0],Buffer.from('Original message')])).rows[0].id;
+  await db.query("insert into native_attachments values($1,0,'kept.txt','text/plain',$2)",[transferMessage,Buffer.from('Original attachment')]);
+  await db.query("insert into contacts(uid,name,email) values($1,'Kept contact','contact@example.test')",[transferUsers[0].id]);
+  await db.query("insert into events(uid,box,title,starts,ends) values($1,$2,'Kept event',now(),now()+interval '1 hour')",[transferUsers[0].id,transferBoxes[0]]);
+  await db.query("insert into resets values('transfer-test-reset',$1,now()+interval '1 hour')",[transferUsers[0].id]);
+  transferBefore=(await db.query('select id,email,name,password,password_scheme,auth_kind,source_user_id from users where id=any($1::int[]) order by id',[transferUsers.map(u=>u.id)])).rows;
+  await request('/admin/domains/transfer-preview',{session:null,body:transferInput,status:401});
+  await request('/admin/domains/transfer-preview',{session:admin,body:transferInput,status:403});
+  const plan=await previewTransfer();
+  assert.equal(plan.users.length,2);assert.equal(plan.mailboxes.length,2);assert.equal(plan.aliases,1);assert.equal(plan.senders,1);assert.deepEqual(plan.blockers,[]);
+  assert.equal(plan.users.some(u=>'password' in u),false);
+  assert.equal((await db.query("select org from domains where name='transfer.test'")).rows[0].org,org);
+  await confirmTransfer(plan,{session:admin,status:403});
+});
+test('Stale transfer review is rejected; cross-domain permissions, aliases, senders and calendars require review',async()=>{
+  const plan=await previewTransfer();
+  await db.query("update users set name='Updated name' where id=$1",[transferUsers[0].id]);
+  await confirmTransfer(plan,{status:409});
+  await db.query('update users set name=$2 where id=$1',[transferUsers[0].id,transferBefore[0].name]);
+  for(const [insert,remove,params,reason] of [
+    ['insert into grants(uid,box) values($1,$2)','delete from grants where uid=$1 and box=$2',[transferUsers[0].id,demoBox],/ovlasti/],
+    ["insert into aliases values('cross@skolehr.xyz',$1,false)","delete from aliases where address='cross@skolehr.xyz'",[transferBoxes[0]],/Alias/],
+    ["insert into senders(org,address,reply_to,kind) values($1,'cross@skolehr.xyz','ana@transfer.test','order')","delete from senders where address='cross@skolehr.xyz'",[org],/pošiljatelj/],
+    ["insert into events(uid,box,title,starts,ends) values($1,$2,'Cross',now(),now()+interval '1 hour')","delete from events where title='Cross'",[transferUsers[0].id,demoBox],/Kalendar/],
+  ]){
+    await db.query(insert,params);
+    try{const blocked=await previewTransfer();assert(blocked.blockers.some(x=>reason.test(x)));await confirmTransfer(blocked,{status:409});}
+    finally{await db.query(remove,remove.includes('$')?params:[]);}
+  }
+  await db.query("insert into school_mail_identities(uid,project,subject,source_login,person_kind) values($1,'transfer-school','subject','login','teacher')",[transferUsers[0].id]);
+  try{const blocked=await previewTransfer();assert(blocked.blockers.some(x=>/sinkronizirane/.test(x)));await confirmTransfer(blocked,{status:409});}
+  finally{await db.query('delete from school_mail_identities where uid=$1',[transferUsers[0].id]);}
+});
+test('Confirmed domain transfer preserves account IDs, passwords, private mail, attachments, aliases and delivery history',async()=>{
+  const plan=await previewTransfer();const result=await confirmTransfer(plan);
+  assert.deepEqual(result,{ok:true,users:2,mailboxes:2,aliases:1,senders:1});
+  assert.equal((await db.query("select org from domains where name='transfer.test'")).rows[0].org,foreign);
+  assert((await db.query('select org from users where id=any($1::int[])',[transferUsers.map(u=>u.id)])).rows.every(u=>u.org===foreign));
+  assert.deepEqual((await db.query('select id,email,name,password,password_scheme,auth_kind,source_user_id from users where id=any($1::int[]) order by id',[transferUsers.map(u=>u.id)])).rows,transferBefore);
+  assert((await db.query('select org,storage_kind from mailboxes where id=any($1::int[])',[transferBoxes])).rows.every(b=>b.org===foreign&&b.storage_kind==='native'));
+  assert.equal((await db.query('select org from senders where id=$1',[transferSender])).rows[0].org,foreign);
+  assert.equal((await db.query('select raw from native_messages where id=$1',[transferMessage])).rows[0].raw.toString(),'Original message');
+  assert.equal((await db.query('select content from native_attachments where message=$1',[transferMessage])).rows[0].content.toString(),'Original attachment');
+  assert.equal((await db.query("select box from aliases where address='alias@transfer.test'")).rows[0].box,transferBoxes[0]);
+  assert.equal((await db.query('select count(*)::int n from grants where uid=any($1::int[])',[transferUsers.map(u=>u.id)])).rows[0].n,2);
+  for(const table of ['contacts','events'])assert.equal((await db.query('select count(*)::int n from '+table+' where uid=$1',[transferUsers[0].id])).rows[0].n,1);
+  for(const table of ['subscriptions','deliveries'])assert.equal((await db.query('select count(*)::int n from '+table+' where sender=$1',[transferSender])).rows[0].n,1);
+  for(const table of ['sessions','resets'])assert.equal((await db.query('select count(*)::int n from '+table+' where uid=any($1::int[])',[transferUsers.map(u=>u.id)])).rows[0].n,0);
+  assert.equal((await db.query("select count(*)::int n from audits where action='domains.organization.transfer'")).rows[0].n,1);
+  assert.equal((await request('/admin/users',{session:admin})).some(u=>u.id===transferUsers[0].id),false);
+  await request('/me',{session:userCookies.get(transferUsers[0].id),status:401});
+  const login=await fetch(base+'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:transferUsers[0].email,password:'12345678'})});
+  assert.equal(login.status,200);
+  const newSession=login.headers.get('set-cookie').split(';')[0];
+  const me=await request('/me',{session:newSession});assert(me.boxes.some(b=>b.id===transferBoxes[0]));
+  await confirmTransfer(plan,{status:409});
+});
+test('A late database failure rolls back the entire transfer',async()=>{
+  await db.query("insert into domains(name,org) values('failed-transfer.test',$1)",[org]);
+  const u=await createUser('user@failed-transfer.test');
+  const b=(await db.query("insert into mailboxes(org,address,label) values($1,$2,'Rollback') returning id",[org,u.email])).rows[0].id;
+  await db.query('insert into grants(uid,box) values($1,$2)',[u.id,b]);
+  const plan=await previewTransfer({name:'failed-transfer.test',fromOrg:org,org:foreign});
+  await db.query("create function reject_transfer() returns trigger language plpgsql as $$ begin if old.name='failed-transfer.test' and old.org<>new.org then raise check_violation; end if;return new;end $$;create trigger reject_transfer before update on domains for each row execute function reject_transfer()");
+  try{await confirmTransfer(plan,{status:409});}
+  finally{await db.query('drop trigger reject_transfer on domains;drop function reject_transfer()');}
+  assert.equal((await db.query('select org from users where id=$1',[u.id])).rows[0].org,org);
+  assert.equal((await db.query('select org from mailboxes where id=$1',[b])).rows[0].org,org);
+  assert.equal((await db.query("select org from domains where name='failed-transfer.test'")).rows[0].org,org);
+  assert.equal((await db.query('select count(*)::int n from sessions where uid=$1',[u.id])).rows[0].n,1);
+});
+
+
+test('A concurrent new user invalidates the reviewed transfer instead of moving unreviewed records',async()=>{
+  const x={name:'concurrent-transfer.test',fromOrg:org,org:foreign};
+  await db.query('insert into domains(name,org) values($1,$2)',[x.name,org]);
+  const plan=await previewTransfer(x),writer=await db.connect();
+  try{
+    await writer.query('begin');await writer.query('select 1 from domains where name=$1 for share',[x.name]);
+    await writer.query("insert into users(org,email,name,password,auth_kind) values($1,'new@concurrent-transfer.test','New',$2,'staff')",[org,hash]);
+    const moving=confirmTransfer(plan,{status:409});
+    let waiting=false;
+    for(let i=0;i<80;i++){
+      waiting=(await db.query("select exists(select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and query like 'select * from domains%') as waiting")).rows[0].waiting;
+      if(waiting)break;await new Promise(r=>setTimeout(r,25));
+    }
+    await writer.query('commit');await moving;assert.equal(waiting,true);
+    assert.equal((await db.query('select org from domains where name=$1',[x.name])).rows[0].org,org);
+    assert.equal((await db.query("select org from users where email='new@concurrent-transfer.test'")).rows[0].org,org);
+  }finally{await writer.query('rollback');writer.release();}
+});

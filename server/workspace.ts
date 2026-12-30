@@ -1,3 +1,4 @@
+import {setupDomainTransfers} from './domain-transfer.js';
 import {generatePassword,newPassword} from './passwords.js';
 import {generateSchoolPassword} from './school-password.js';
 import {authKind,projectIdFor,sourceId} from './identity.js';
@@ -77,6 +78,7 @@ export function setupData(api:Router){
     res.json({ok:true});
   });
   api.use('/admin',(req,_res,next)=>{if(user(req).role==='user') deny();next();});
+  setupDomainTransfers(api);
   const provisioningScope=(a:ReturnType<typeof user>,requested:number|null)=>{
     if(a.role!=='root'&&requested!==null&&requested!==a.org)return deny();
     return a.role==='root'?requested:a.org;
