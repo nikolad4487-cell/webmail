@@ -178,3 +178,77 @@ test('Webmail staff reissue prints only the new mail password and preserves sour
  assert.equal(sourcePins.get(teacher.subject),'1234');assert.equal(calls.length,before);
  assert.equal((await db.query('select initial_password from school_mail_identities where uid=$1',[teacherRecord.uid])).rows[0].initial_password,null);
 });
+
+let transferTarget,schoolTransferInput,schoolTransferBefore,schoolTransferTeacher,schoolTransferPassword;
+async function schoolTransferPreview(){return (await request('/admin/domains/transfer-preview',{method:'POST',body:schoolTransferInput})).json();}
+async function schoolTransferApply(plan,status=200){return request('/admin/domains/transfer',{method:'POST',body:{...schoolTransferInput,token:plan.token},status});}
+async function schoolTransferState(){
+ const names={users:'id,email,name,password,password_scheme,auth_kind,source_project,source_user_id,source_email,school',schools:'id,org,name',directory_schools:'project,subject,school',directory_identities:'project,subject,uid',directory_school_memberships:'uid,school',school_mail_identities:'*'};
+ const result={};for(const [table,cols] of Object.entries(names))result[table]=(await db.query('select '+cols+' from '+table+' order by 1,2')).rows;return result;
+}
+test('School transfer reviews the same school IDs and source memberships, including empty source schools',async()=>{
+ transferTarget=(await db.query("insert into organizations(name) values('ŠkoleHR nova organizacija') returning id")).rows[0].id;
+ schoolTransferInput={name:'skolehr.xyz',fromOrg:org,org:transferTarget};
+ const second={...school,id:'school-second',name:'Druga prenesena škola'};
+ const record=await syncPerson(person('teacher','Prijenos Nastavnik','transfer@source.test',[school,second]),'transfer-before');
+ schoolTransferTeacher=record;
+ const initial=(await db.query('select initial_password from school_mail_identities where uid=$1',[record.uid])).rows[0].initial_password;
+ schoolTransferPassword=(await import('../../server/mailbox-secrets.ts')).openMailboxPassword(record.address,initial);
+ const empty=(await db.query("insert into schools(org,name) values($1,'Prazna izvorna škola') returning id",[org])).rows[0].id;
+ await db.query("insert into directory_schools values('school-test','school-empty',$1)",[empty]);
+ schoolTransferBefore=await schoolTransferState();const beforeCalls=calls.length;
+ const plan=await schoolTransferPreview();assert.deepEqual(plan.blockers,[]);assert(plan.schools.some(s=>s.id===empty));
+ assert.equal(plan.schools.length,(await db.query('select count(*)::int n from schools')).rows[0].n);
+ assert.equal(calls.length,beforeCalls);assert.equal(sourcePins.get(teacher.subject),'1234');
+ const saved=process.env.WEBMAIL_DIRECTORY_SYNC;process.env.WEBMAIL_DIRECTORY_SYNC='ednevnik';
+ try{const blocked=await schoolTransferPreview();assert(blocked.blockers.some(x=>/Mailcow/.test(x)));await schoolTransferApply(blocked,409);}
+ finally{if(saved===undefined)delete process.env.WEBMAIL_DIRECTORY_SYNC;else process.env.WEBMAIL_DIRECTORY_SYNC=saved;}
+});
+test('A school shared with another domain and duplicate destination school names are explicit blockers',async()=>{
+ const s=(await db.query('select id,name from schools where id=(select school from users where id=$1)',[schoolTransferTeacher.uid])).rows[0];
+ const outside=(await db.query("insert into users(org,school,email,name,password,auth_kind) values($1,$2,'outside@another.test','Outside','test-only','staff') returning id",[org,s.id])).rows[0].id;
+ try{const blocked=await schoolTransferPreview();assert(blocked.blockers.some(x=>x.includes('outside@another.test')));await schoolTransferApply(blocked,409);}
+ finally{await db.query('delete from users where id=$1',[outside]);}
+ const duplicate=(await db.query('insert into schools(org,name) values($1,$2) returning id',[transferTarget,s.name])).rows[0].id;
+ try{const blocked=await schoolTransferPreview();assert(blocked.blockers.some(x=>/istoga naziva/.test(x)));await schoolTransferApply(blocked,409);}
+ finally{await db.query('delete from schools where id=$1',[duplicate]);}
+ assert.deepEqual(await schoolTransferState(),schoolTransferBefore);
+});
+test('School preview detects changed source memberships and a late failure rolls back school and user ownership together',async()=>{
+ const plan=await schoolTransferPreview();
+ const first=plan.schools[0];await db.query('update schools set name=$2 where id=$1',[first.id,first.name+' izmjena']);
+ await schoolTransferApply(plan,409);await db.query('update schools set name=$2 where id=$1',[first.id,first.name]);
+ const fresh=await schoolTransferPreview();
+ await db.query("create function reject_school_transfer() returns trigger language plpgsql as $$ begin if old.name='skolehr.xyz' and old.org<>new.org then raise check_violation;end if;return new;end $$;create trigger reject_school_transfer before update on domains for each row execute function reject_school_transfer()");
+ try{await schoolTransferApply(fresh,409);}
+ finally{await db.query('drop trigger reject_school_transfer on domains;drop function reject_school_transfer()');}
+ assert.deepEqual(await schoolTransferState(),schoolTransferBefore);
+ assert.equal((await db.query("select org from domains where name='skolehr.xyz'")).rows[0].org,org);
+});
+test('Confirmed school transfer preserves passwords, PIN, source identifiers, school IDs, memberships and mail',async()=>{
+ const beforeCalls=calls.length,plan=await schoolTransferPreview();assert.deepEqual(plan.blockers,[]);
+ const beforeMail=(await db.query("select m.id,m.box,encode(m.raw,'hex') raw from native_messages m order by m.id")).rows;
+ const beforeAttachments=(await db.query("select message,ordinal,encode(content,'hex') content from native_attachments order by message,ordinal")).rows;
+ const result=await (await schoolTransferApply(plan)).json();assert.equal(result.schools,plan.schools.length);
+ const after=await schoolTransferState();
+ for(const table of ['users','directory_schools','directory_identities','directory_school_memberships','school_mail_identities'])assert.deepEqual(after[table],schoolTransferBefore[table],table);
+ for(const s of after.schools)assert.equal(s.org,transferTarget);
+ assert((await db.query("select org from users where email like '%@skolehr.xyz'")).rows.every(u=>u.org===transferTarget));
+ assert((await db.query("select org from mailboxes where address like '%@skolehr.xyz'")).rows.every(b=>b.org===transferTarget));
+ assert.equal(calls.length,beforeCalls);assert.equal(sourcePins.get(teacher.subject),'1234');
+ assert.deepEqual((await db.query("select m.id,m.box,encode(m.raw,'hex') raw from native_messages m order by m.id")).rows,beforeMail);
+ assert.deepEqual((await db.query("select message,ordinal,encode(content,'hex') content from native_attachments order by message,ordinal")).rows,beforeAttachments);
+ assert.ok(await login(schoolTransferTeacher.address,schoolTransferPassword));
+ const pupil=(await db.query('select email from users where source_user_id=$1',[student.subject])).rows[0];assert.ok(await login(pupil.email,passwords.get(student.sourceLogin)));
+ const pdf=await request('/admin/users/'+schoolTransferTeacher.uid+'/credentials.pdf',{method:'POST',body:{password:schoolTransferPassword}});assert.ok(pdfText(Buffer.from(await pdf.arrayBuffer())).includes(schoolTransferPassword));
+});
+test('Next source sync retains transferred organizations and existing users; new source pupils use transferred schools',async()=>{
+ const before=(await db.query('select u.id,u.school,u.password from users u where u.id=$1',[teacherRecord.uid])).rows[0];
+ const same=await syncPerson(teacher,'after-transfer');assert.equal(same.uid,teacherRecord.uid);assert.equal(same.created,false);
+ const existing=(await db.query('select id,org,school,password from users where id=$1',[same.uid])).rows[0];assert.equal(existing.org,transferTarget);assert.equal(existing.school,before.school);assert.equal(existing.password,before.password);
+ const emptySchool={...school,id:'school-empty',name:'Prazna izvorna škola'};
+ const added=await syncPerson(person('student','Novi Preneseni','new.school.user@source.test',[emptySchool]),'after-transfer-new');
+ const u=(await db.query('select org,school from users where id=$1',[added.uid])).rows[0];assert.equal(u.org,transferTarget);
+ const s=(await db.query('select id,org from schools where id=$1',[u.school])).rows[0];assert.equal(s.org,transferTarget);assert(schoolTransferBefore.schools.some(old=>old.id===s.id));
+ assert.equal(sourcePins.get(teacher.subject),'1234');
+});

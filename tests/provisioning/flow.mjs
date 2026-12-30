@@ -327,7 +327,7 @@ test('Stale transfer review is rejected; cross-domain permissions, aliases, send
 });
 test('Confirmed domain transfer preserves account IDs, passwords, private mail, attachments, aliases and delivery history',async()=>{
   const plan=await previewTransfer();const result=await confirmTransfer(plan);
-  assert.deepEqual(result,{ok:true,users:2,mailboxes:2,aliases:1,senders:1});
+  assert.deepEqual(result,{ok:true,users:2,mailboxes:2,aliases:1,senders:1,schools:0});
   assert.equal((await db.query("select org from domains where name='transfer.test'")).rows[0].org,foreign);
   assert((await db.query('select org from users where id=any($1::int[])',[transferUsers.map(u=>u.id)])).rows.every(u=>u.org===foreign));
   assert.deepEqual((await db.query('select id,email,name,password,password_scheme,auth_kind,source_user_id from users where id=any($1::int[]) order by id',[transferUsers.map(u=>u.id)])).rows,transferBefore);
